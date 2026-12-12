@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail, ensure};
-use chrono::DateTime;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{
     Containers, Identity,
@@ -99,16 +99,9 @@ impl Containers {
 
 fn since_param(value: &str) -> Result<String> {
     ensure!(value.len() <= 64, "invalid since length");
-    if let Ok(date) = DateTime::parse_from_rfc3339(value) {
-        ensure!(
-            date.timestamp() >= 0,
-            "since must be at or after the Unix epoch"
-        );
-        return Ok(format!(
-            "{}.{:09}",
-            date.timestamp(),
-            date.timestamp_subsec_nanos()
-        ));
+    if let Some((seconds, nanos)) = parse_rfc3339(value) {
+        ensure!(seconds >= 0, "since must be at or after the Unix epoch");
+        return Ok(format!("{seconds}.{nanos:09}"));
     }
     let (seconds, fraction) = value.split_once('.').unwrap_or((value, "0"));
     ensure!(
@@ -120,6 +113,34 @@ fn since_param(value: &str) -> Result<String> {
         "since must be a Unix timestamp or RFC 3339 date",
     );
     Ok(value.to_owned())
+}
+
+fn parse_rfc3339(value: &str) -> Option<(i64, u32)> {
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+        return None;
+    }
+    // Preserve the previous parser's leap-second and Unicode offset compatibility.
+    let leap_second = value.get(17..19) == Some("60");
+    let offset_start = value.len().saturating_sub(8);
+    let unicode_minus = value
+        .get(offset_start..)
+        .is_some_and(|offset| offset.starts_with('−'));
+    let mut normalized;
+    let value = if leap_second || unicode_minus {
+        normalized = value.to_owned();
+        if unicode_minus {
+            normalized.replace_range(offset_start..offset_start + '−'.len_utf8(), "-");
+        }
+        if leap_second {
+            normalized.replace_range(17..19, "59");
+        }
+        &normalized
+    } else {
+        value
+    };
+    let date = OffsetDateTime::parse(value, &Rfc3339).ok()?;
+    let nanos = date.nanosecond() + u32::from(leap_second) * 1_000_000_000;
+    Some((date.unix_timestamp(), nanos))
 }
 
 fn demux(mut wire: &[u8], stderr_only: bool, truncated: bool) -> Result<Vec<u8>> {
@@ -148,4 +169,27 @@ fn demux(mut wire: &[u8], stderr_only: bool, truncated: bool) -> Result<Vec<u8>>
         wire = rest;
     }
     Ok(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::since_param;
+
+    #[test]
+    fn preserves_engine_timestamp_conversion() {
+        for (input, expected) in [
+            ("1767225600.01", "1767225600.01"),
+            (
+                "2026-01-01T01:30:00.12345678942+01:30",
+                "1767225600.123456789",
+            ),
+            ("2025-12-31 23:00:00−01:00", "1767225600.000000000"),
+            ("2016-12-31t23:59:60.5z", "1483228799.1500000000"),
+        ] {
+            assert_eq!(since_param(input).unwrap(), expected);
+        }
+        for input in ["1969-12-31T23:59:59Z", "2026-01-01X00:00:00Z"] {
+            assert!(since_param(input).is_err());
+        }
+    }
 }

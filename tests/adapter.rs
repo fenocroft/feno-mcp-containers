@@ -467,6 +467,13 @@ async fn polls_deltas_with_authenticated_cursors_pagination_and_filters() {
         page.events[0].data,
         json!({"id": APP_ID, "name": "db-failed", "exit_code": 1})
     );
+    let timestamp = &page.events[0].timestamp;
+    let (_, fraction) = timestamp.split_once('.').unwrap();
+    assert_eq!(fraction, &format!("{:09}Z", (time + 1) % 1_000_000_000));
+    let parsed =
+        time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
+            .unwrap();
+    assert_eq!(parsed.unix_timestamp_nanos(), i128::from(time + 1));
     assert!(page.has_more);
     let next = plugin
         .poll_events("container.died", &filter, page.cursor.as_deref(), None, 1)

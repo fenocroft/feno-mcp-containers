@@ -2,7 +2,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail, ensure};
 use bytes::Bytes;
-use chrono::{DateTime, SecondsFormat};
 use feno_plugin_sdk::events::{
     CursorCodec, EventDescriptor, EventOccurrence, EventStreamSink, EventsPollPage,
     McpEventDeliveryMode, Sep3415Error, Sep3415EventSource,
@@ -12,6 +11,7 @@ use reqwest::{Method, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use time::{OffsetDateTime, macros::format_description};
 
 use crate::engine::READ_TIMEOUT;
 use crate::{Containers, MANAGED_LABEL, compile_glob, full_id, normalize_name, protected_name};
@@ -109,7 +109,14 @@ impl Filter {
         };
         let identity = json!([self.name, timestamp, id, name, exit_code]).to_string();
         let event_id = format!("{:x}", Sha256::digest(identity.as_bytes()));
-        let event_time = DateTime::from_timestamp_nanos(i64::try_from(timestamp).ok()?);
+        let event_time =
+            OffsetDateTime::from_unix_timestamp_nanos(i64::try_from(timestamp).ok()?.into())
+                .ok()?;
+        let event_time = event_time
+            .format(format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]Z"
+            ))
+            .ok()?;
         let mut data = json!({"id": id, "name": name});
         if self.name == "container.died" {
             data["exit_code"] = json!(exit_code);
@@ -126,7 +133,7 @@ impl Filter {
                 name: self.name.to_owned(),
                 data,
                 cursor: None,
-                timestamp: event_time.to_rfc3339_opts(SecondsFormat::Nanos, true),
+                timestamp: event_time,
             },
         })
     }
