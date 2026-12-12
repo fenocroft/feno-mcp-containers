@@ -5,6 +5,8 @@ on:
     tags: ['v*']
 permissions:
   contents: write
+  # GitHub validates the reusable workflow's permission ceiling even for skipped jobs.
+  packages: write
 jobs:
   release:
     uses: fenocroft/.github/.github/workflows/release-plugin.yml@main
